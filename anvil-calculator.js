@@ -6,37 +6,36 @@
   const normalize = (value) => value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const ROMAN = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
   const TEXTURE_URL = "https://raw.githubusercontent.com/InventivetalentDev/minecraft-assets/1.21.10/assets/minecraft/textures/item/";
-  const MAX_OPERATION_COST = 39;
   const MAX_BOOKS = 12;
   const VANILLA_BOOK_MULTIPLIERS = {
-    protection: 1, fire_protection: 1, feather_falling: 1, blast_protection: 1,
-    projectile_protection: 1, respiration: 1, aqua_affinity: 2, thorns: 4,
-    depth_strider: 2, frost_walker: 2, binding_curse: 4, soul_speed: 4,
-    swift_sneak: 4, sharpness: 1, smite: 1, bane_of_arthropods: 1,
-    knockback: 1, fire_aspect: 2, looting: 2, sweeping_edge: 2,
-    efficiency: 1, silk_touch: 2, unbreaking: 1, fortune: 2, mending: 2,
-    power: 1, punch: 1, flame: 2, infinity: 4, luck_of_the_sea: 1,
+    protection: 1, "fire-protection": 1, "feather-falling": 1, "blast-protection": 1,
+    "projectile-protection": 1, respiration: 1, "aqua-affinity": 2, thorns: 4,
+    "depth-strider": 2, "frost-walker": 2, "binding-curse": 4, "soul-speed": 4,
+    "swift-sneak": 4, sharpness: 1, smite: 1, "bane-of-arthropods": 1,
+    knockback: 1, "fire-aspect": 2, looting: 2, "sweeping-edge": 2,
+    efficiency: 1, "silk-touch": 2, unbreaking: 1, fortune: 2, mending: 2,
+    power: 1, punch: 1, flame: 2, infinity: 4, "luck-of-the-sea": 1,
     lure: 1, loyalty: 1, impaling: 2, riptide: 2, channeling: 4,
-    multishot: 2, piercing: 1, quick_charge: 1, density: 1, breach: 2,
-    wind_burst: 4, vanishing_curse: 4
+    multishot: 2, piercing: 1, "quick-charge": 1, density: 1, breach: 2,
+    "wind-burst": 4, lunge: 3, "vanishing-curse": 4
   };
   const VANILLA_CONFLICTS = [
-    ["sharpness", "smite", "bane_of_arthropods", "density", "breach"],
-    ["protection", "fire_protection", "blast_protection", "projectile_protection"],
-    ["fortune", "silk_touch"],
+    ["sharpness", "smite", "bane-of-arthropods", "density", "breach"],
+    ["protection", "fire-protection", "blast-protection", "projectile-protection"],
+    ["fortune", "silk-touch"],
     ["infinity", "mending"],
     ["multishot", "piercing"],
     ["loyalty", "riptide"],
     ["riptide", "channeling"],
-    ["depth_strider", "frost_walker"]
+    ["depth-strider", "frost-walker"]
   ];
   const ALIASES = {
-    "aqua affinity": "aqua_affinity",
-    "bane of arthropods": "bane_of_arthropods",
-    "blast protection": "blast_protection",
-    "depth strider": "depth_strider",
-    "fire aspect": "fire_aspect",
-    "fire protection": "fire_protection",
+    "aqua affinity": "aqua-affinity",
+    "bane of arthropods": "bane-of-arthropods",
+    "blast protection": "blast-protection",
+    "depth strider": "depth-strider",
+    "fire aspect": "fire-aspect",
+    "fire protection": "fire-protection",
     fortune: "fortune",
     infinity: "infinity",
     looting: "looting",
@@ -45,11 +44,11 @@
     multishot: "multishot",
     piercing: "piercing",
     power: "power",
-    "projectile protection": "projectile_protection",
+    "projectile protection": "projectile-protection",
     punch: "punch",
     riptide: "riptide",
     sharpness: "sharpness",
-    "silk touch": "silk_touch",
+    "silk touch": "silk-touch",
     smite: "smite",
     thorns: "thorns"
   };
@@ -64,6 +63,7 @@
     const itemsById = new Map(data.items.map((item) => [item.id, item]));
     const enchantmentsById = new Map(data.enchantments.map((entry) => [entry.id, entry]));
     const nameToId = new Map(data.enchantments.map((entry) => [normalize(entry.name), entry.id]));
+    const operationCostLimit = (data.itemLimits?.anvilTooExpensiveLevel ?? 40) - 1;
     const model = { itemId: "", targetWorks: "", targetEnchantments: [], books: [], nextBookId: 1 };
     const itemSelect = $("#anvil-item");
     const targetWorks = $("#anvil-target-works");
@@ -82,13 +82,22 @@
       const normalized = normalize(name);
       return ALIASES[normalized] || nameToId.get(normalized) || normalized.replace(/\s+/g, "_");
     }
+    const magicCount = allEntries.filter((entry) => enchantmentsById.get(entry.id).slot === "magia").length;
+    const signatureCount = allEntries.filter((entry) => enchantmentsById.get(entry.id).slot === "firma").length;
+    if (magicCount > (data.itemLimits?.maxMagicPerItem ?? 1) ||
+        signatureCount > (data.itemLimits?.maxSignaturePerItem ?? 1)) {
+      reportStatus("Il calcolo supera il limite di una Magia e una Firma per oggetto.", true);
+      return;
+    }
 
     function conflicts(first, second) {
       const firstEntry = enchantmentsById.get(first.id);
       const secondEntry = enchantmentsById.get(second.id);
       const firstConflicts = (firstEntry.conflicts || []).map(canonicalConflictId);
       const secondConflicts = (secondEntry.conflicts || []).map(canonicalConflictId);
-      if (firstConflicts.includes(second.id) || secondConflicts.includes(first.id) ||
+      if ((firstEntry.conflicts || []).includes(second.id) ||
+          (secondEntry.conflicts || []).includes(first.id) ||
+          firstConflicts.includes(second.id) || secondConflicts.includes(first.id) ||
           firstConflicts.includes("tutti_gli_altri_incantesimi") ||
           secondConflicts.includes("tutti_gli_altri_incantesimi")) return true;
       return VANILLA_CONFLICTS.some((group) => group.includes(first.id) && group.includes(second.id));
@@ -109,7 +118,7 @@
         entry.applicableTo.includes(model.itemId) && !selectedIds.has(entry.id)
       );
       select.innerHTML = `<option value="">Scegli un incantesimo…</option>${compatible.map((entry) =>
-        `<option value="${escapeHTML(entry.id)}">${escapeHTML(entry.name)}${entry.category === "custom" ? " · Custom" : ""}</option>`
+        `<option value="${escapeHTML(entry.id)}">${escapeHTML(entry.name)}</option>`
       ).join("")}`;
       select.value = "";
       level.innerHTML = '<option value="">Livello</option>';
@@ -180,7 +189,8 @@
         if (multiplier === undefined) return null;
         return multiplier * level;
       }
-      return typeof enchantment.anvilCost === "number" ? enchantment.anvilCost : null;
+      return typeof enchantment.anvilCost === "number" &&
+        level === enchantment.anvilCostLevel ? enchantment.anvilCost : null;
     }
 
     function setStatus(message, error = false) {
@@ -211,6 +221,17 @@
       if (enchantment.unique &&
           uniqueCount >= (data.itemLimits?.maxUniqueEnchantmentsPerItem ?? 1)) {
         setStatus("Hai già raggiunto il limite di incantesimi unici per questo oggetto.", true);
+        return;
+      }
+      const currentEntries = allEnchantments();
+      const slotCount = currentEntries.filter((entry) =>
+        enchantmentsById.get(entry.id).slot === enchantment.slot && enchantment.slot !== null
+      ).length;
+      const slotLimit = enchantment.slot === "magia"
+        ? data.itemLimits?.maxMagicPerItem
+        : enchantment.slot === "firma" ? data.itemLimits?.maxSignaturePerItem : null;
+      if (slotLimit !== null && slotLimit !== undefined && slotCount >= slotLimit) {
+        setStatus(`Hai già raggiunto il limite di ${slotLimit} incantesimo/i di tipo ${enchantment.slot}.`, true);
         return;
       }
       if (allEnchantments().some((entry) => entry.id === id)) {
@@ -289,7 +310,7 @@
                 for (const [rightWork, rightCandidates] of builds[sacrificeMask]) {
                   const cost = costsByMask[sacrificeMask] +
                     priorPenalty(leftWork) + priorPenalty(rightWork);
-                  if (cost > MAX_OPERATION_COST) continue;
+                  if (cost > operationCostLimit) continue;
                   const resultWork = Math.max(leftWork, rightWork) + 1;
                   let candidates = builds[mask].get(resultWork);
                   if (!candidates) {
@@ -333,7 +354,7 @@
             for (let group = remaining; group; group = (group - 1) & remaining) {
               for (const [bookWork, bookCandidates] of builds[group]) {
                 const cost = costsByMask[group] + priorPenalty(targetWork) + priorPenalty(bookWork);
-                if (cost > MAX_OPERATION_COST) continue;
+                if (cost > operationCostLimit) continue;
                 const nextWork = Math.max(targetWork, bookWork) + 1;
                 const nextMask = remaining ^ group;
                 let candidates = states[nextMask].get(nextWork);
@@ -448,7 +469,7 @@
       return `<div class="anvil-summary">
         <strong>Sequenza trovata</strong>
         <span>Costo totale: ${solution.total} livelli</span>
-        <span>Massimo per operazione: ${solution.peak} / 39</span>
+        <span>Massimo per operazione: ${solution.peak} / ${operationCostLimit}</span>
         <span>Lavorazioni finali dell’oggetto: ${finalTargetWorks}</span>
         <span>Enchantment finali: ${escapeHTML(enchantmentNames(targetContents))}</span>
       </div>
@@ -553,7 +574,7 @@
         solution = await optimize(books, targetWorkCount, () => !isCurrent());
         if (!isCurrent()) return;
         if (!solution) {
-          reportStatus("Nessuna sequenza valida trovata entro il limite di 39 livelli. Verifica dati, compatibilità e lavorazioni pregresse.", true);
+          reportStatus(`Nessuna sequenza valida trovata entro il limite di ${operationCostLimit} livelli. Verifica dati, compatibilità e lavorazioni pregresse.`, true);
           return;
         }
         outputResult.innerHTML = renderSolution(solution, books, renderContext);

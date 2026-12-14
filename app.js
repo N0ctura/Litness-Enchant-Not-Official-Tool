@@ -66,18 +66,36 @@ function validateData(data) {
     if (enchantment.applicableTo.some((itemId) => !itemIds.has(itemId))) {
       throw new Error(`"${enchantment.name}" fa riferimento a un ID oggetto inesistente.`);
     }
-    if (enchantment.category === "custom" &&
-        (!enchantment.rarity ||
-         !Array.isArray(enchantment.conflicts) ||
-         !Array.isArray(enchantment.requirements) ||
-         typeof enchantment.unique !== "boolean" ||
-         (enchantment.unique && enchantment.maxPerItem !== 1))) {
-      throw new Error(`Rarità, conflitti, requisiti o limite non validi per "${enchantment.name}".`);
+    if (!Array.isArray(enchantment.conflicts) || !Array.isArray(enchantment.requirements) ||
+        typeof enchantment.unique !== "boolean" ||
+        !(enchantment.maxPerItem === null || enchantment.maxPerItem === 1) ||
+        !(enchantment.slot === null || ["magia", "firma"].includes(enchantment.slot)) ||
+    !Number.isInteger(enchantment.anvilCostLevel) ||
+    enchantment.anvilCostLevel < 1 || enchantment.anvilCostLevel > enchantment.maxLevel ||
+    !(enchantment.dungeonOnlyFromLevel === null ||
+      Number.isInteger(enchantment.dungeonOnlyFromLevel) &&
+      enchantment.dungeonOnlyFromLevel > enchantment.anvilCostLevel &&
+      enchantment.dungeonOnlyFromLevel <= enchantment.maxLevel) ||
+        (enchantment.category === "custom" && !enchantment.rarity)) {
+      throw new Error(`Metadati non validi per "${enchantment.name}".`);
     }
     if (enchantment.targetScope === "armor_set" && ARMOR_IDS.some((id) => !enchantment.applicableTo.includes(id))) {
       throw new Error(`"${enchantment.name}" è dichiarato per tutta l'armatura ma non elenca tutti e quattro i pezzi.`);
     }
     enchantmentIds.add(enchantment.id);
+  }
+  for (const enchantment of data.enchantments) {
+    if (enchantment.conflicts.some((id) =>
+      !enchantmentIds.has(id) || id === enchantment.id ||
+      !data.enchantments.find((entry) => entry.id === id).conflicts.includes(enchantment.id)
+    )) {
+      throw new Error(`Conflitti non validi o non simmetrici per "${enchantment.name}".`);
+    }
+  }
+  if (!data.itemLimits || data.itemLimits.maxMagicPerItem !== 1 ||
+      data.itemLimits.maxSignaturePerItem !== 1 ||
+      data.itemLimits.anvilTooExpensiveLevel !== 40) {
+    throw new Error("I limiti degli incantesimi non sono validi.");
   }
   return data;
 }
@@ -89,8 +107,14 @@ function icon(item, className = "mc") {
 }
 
 function makeAnvilCost(enchantment) {
-  if (enchantment.category === "vanilla") return "Costo libro: calcolato secondo Java";
-  return `Costo incudine: ${typeof enchantment.anvilCost === "number" ? `+${enchantment.anvilCost} livelli` : enchantment.anvilCost}`;
+  const cost = typeof enchantment.anvilCost === "number"
+    ? `+${enchantment.anvilCost} livelli`
+    : enchantment.anvilCost;
+  const level = ROMAN[enchantment.anvilCostLevel] || enchantment.anvilCostLevel;
+  const dungeonNote = enchantment.dungeonOnlyFromLevel
+    ? ` · livello ${ROMAN[enchantment.dungeonOnlyFromLevel] || enchantment.dungeonOnlyFromLevel} solo dungeon`
+    : "";
+  return `${enchantment.category === "vanilla" ? "Costo libro" : "Costo incudine"}: ${escapeHTML(cost)} (${level})${dungeonNote}`;
 }
 
 function makeScopeLabel(enchantment, itemsById) {
@@ -106,6 +130,7 @@ function makeScopeLabel(enchantment, itemsById) {
 
 function render(data) {
   const itemsById = new Map(data.items.map((item) => [item.id, item]));
+  const enchantmentsById = new Map(data.enchantments.map((entry) => [entry.id, entry]));
   const groups = new Map();
   document.addEventListener("error", (event) => {
     const image = event.target;
@@ -130,131 +155,12 @@ function render(data) {
   let selectedItemId = null;
   let categoryFilter = "all";
   let query = "";
-  const STORAGE_KEY = "litness-custom-books";
-  const customBooks = [];
-
-  function saveCustomBooks() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(customBooks.map((book) => ({
-      id: book.id,
-      name: book.name,
-      emoji: book.emoji,
-      applicableTo: book.applicableTo,
-      anvilCost: book.anvilCost,
-      customBook: true
-    }))));
-  }
-
-  function loadCustomBooks() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return;
-      customBooks.splice(0, customBooks.length, ...parsed.map((book) => ({
-        id: book.id,
-        name: book.name,
-        emoji: book.emoji || "📘",
-        description: "Libro creato dall’utente per un server in evoluzione.",
-        category: "custom",
-        rarity: "Personalizzato",
-        conflicts: [],
-        requirements: [],
-        unique: false,
-        maxLevel: 1,
-        applicableTo: Array.isArray(book.applicableTo) && book.applicableTo.length ? book.applicableTo : ["sword"],
-        targetScope: "specific_items",
-        anvilCost: Number(book.anvilCost) || 0,
-        customBook: true
-      })));
-      customBooks.forEach((book) => data.enchantments.push(book));
-    } catch (error) {
-      console.warn("Impossibile leggere i libri custom salvati:", error);
-    }
-  }
-
-  function renderCustomBooks() {
-    const customList = $("#custom-book-list");
-    if (!customList) return;
-    customList.innerHTML = customBooks.length ? customBooks.map((book) => {
-      const compatibleItem = itemsById.get(book.applicableTo[0]);
-      return `
-        <li class="custom-book-item">
-          <div class="custom-book-emoji" aria-hidden="true">${escapeHTML(book.emoji || "📘")}</div>
-          <div>
-            <strong>${escapeHTML(book.name)}</strong>
-            <small>${icon(compatibleItem)} ${escapeHTML(compatibleItem.name)} · +${escapeHTML(book.anvilCost)} livelli</small>
-          </div>
-          <div class="custom-book-actions">
-            <button class="chip" type="button" data-add-custom-book="${escapeHTML(book.id)}">Aggiungi</button>
-            <button class="chip reset" type="button" data-remove-custom-book="${escapeHTML(book.id)}">Rimuovi</button>
-          </div>
-        </li>
-      `;
-    }).join("") : '<li class="empty">Nessun libro custom ancora creato.</li>';
-  }
-
-  function createCustomBookEntry(name, itemId, emoji, cost) {
-    const safeName = name.trim();
-    if (!safeName) throw new Error("Inserisci un nome valido per il libro.");
-    const parsedCost = Number(cost);
-    if (!Number.isFinite(parsedCost) || parsedCost < 0 || parsedCost > 99) {
-      throw new Error("Il costo in livelli deve essere un numero compreso tra 0 e 99.");
-    }
-    const book = {
-      id: `custom-book-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      name: safeName,
-      emoji: emoji.trim() || "📘",
-      description: "Libro creato dall’utente per un server in evoluzione.",
-      category: "custom",
-      rarity: "Personalizzato",
-      conflicts: [],
-      requirements: [],
-      unique: false,
-      maxLevel: 1,
-      applicableTo: [itemId],
-      targetScope: "specific_items",
-      anvilCost: parsedCost,
-      customBook: true
-    };
-    data.enchantments.push(book);
-    customBooks.push(book);
-    saveCustomBooks();
-    renderCustomBooks();
-    updateList();
-    renderLoadout();
-    return book;
-  }
-
-  function addCustomBookToLoadout(bookId) {
-    const book = data.enchantments.find((entry) => entry.id === bookId && entry.customBook);
-    if (!book) return;
-    const targetItemId = book.applicableTo[0];
-    let slot = loadout.find((entry) => entry.itemId === targetItemId);
-    if (!slot) {
-      slot = { key: `slot-${nextSlotId++}`, itemId: targetItemId, enchantments: [], books: [], targetEnchantments: [], targetWorks: "" };
-      loadout.push(slot);
-    }
-    const existingBook = slot.books.find((entry) => entry.customBookId === book.id);
-    if (existingBook) {
-      return;
-    }
-    const newBook = {
-      key: `loadout-book-${nextSlotId++}`,
-      works: "0",
-      enchantments: [{ id: book.id, level: 1 }],
-      customBookId: book.id
-    };
-    slot.books.push(newBook);
-    slot.enchantments.push({ id: book.id, level: 1, bookKey: newBook.key, customBookId: book.id });
-    saveLoadout();
-    renderLoadout();
-  }
 
   function updateList() {
     const results = data.enchantments.filter((enchantment) =>
       (!selectedItemId || enchantment.applicableTo.includes(selectedItemId)) &&
       (categoryFilter === "all" || enchantment.category === categoryFilter) &&
-      (!query || normalize(`${enchantment.name} ${enchantment.description} ${enchantment.rarity || ""} ${(enchantment.conflicts || []).join(" ")} ${(enchantment.requirements || []).join(" ")}`).includes(query))
+      (!query || normalize(`${enchantment.name} ${enchantment.description} ${enchantment.rarity || ""} ${(enchantment.conflicts || []).map((id) => enchantmentsById.get(id)?.name || id).join(" ")} ${(enchantment.requirements || []).join(" ")}`).includes(query))
     );
     const selectedItem = selectedItemId ? itemsById.get(selectedItemId) : null;
     $("#h-ench").innerHTML = selectedItem
@@ -272,8 +178,9 @@ function render(data) {
           <span class="detail">${escapeHTML(makeAnvilCost(enchantment))}</span>
         </div>
         ${enchantment.category === "custom" ? `<div class="custom-meta">
+        <span><strong>Tipo:</strong> ${escapeHTML(enchantment.slot === "firma" ? "Firma" : enchantment.slot === "magia" ? "Magia" : "Nessuno")}</span>
           <span><strong>Requisiti:</strong> ${enchantment.requirements.length ? escapeHTML(enchantment.requirements.join(", ")) : "Nessun requisito"}</span>
-          <span><strong>Conflitti:</strong> ${enchantment.conflicts.length ? escapeHTML(enchantment.conflicts.join(", ")) : "Nessun conflitto"}</span>
+        <span><strong>Conflitti:</strong> ${enchantment.conflicts.length ? escapeHTML(enchantment.conflicts.map((id) => enchantmentsById.get(id).name).join(", ")) : "Nessun conflitto"}</span>
           ${enchantment.unique ? `<span class="unique">Unico · max ${enchantment.maxPerItem} per oggetto</span>` : ""}
         </div>` : ""}
         <div class="on">${enchantment.applicableTo.map((id) => {
@@ -288,6 +195,15 @@ function render(data) {
   }));
   let nextSlotId = loadout.length;
   const LOADOUT_STORAGE_KEY = "litness-loadout";
+  const canonicalEnchantmentId = (id) => enchantmentsById.has(id)
+    ? id
+    : String(id).replace(/_/g, "-");
+  const withinSlotLimits = (entries) => {
+    const magicCount = entries.filter((entry) => enchantmentsById.get(entry.id)?.slot === "magia").length;
+    const signatureCount = entries.filter((entry) => enchantmentsById.get(entry.id)?.slot === "firma").length;
+    return magicCount <= data.itemLimits.maxMagicPerItem &&
+      signatureCount <= data.itemLimits.maxSignaturePerItem;
+  };
 
   function saveLoadout() {
     try {
@@ -311,36 +227,47 @@ function render(data) {
           throw new Error("Uno slot del loadout salvato non è valido.");
         }
         const targetEnchantments = slot.targetEnchantments.map((entry) => {
-          const enchantment = data.enchantments.find((candidate) => candidate.id === entry.id);
+          const id = canonicalEnchantmentId(entry.id);
+          const enchantment = enchantmentsById.get(id);
           if (!enchantment || !enchantment.applicableTo.includes(slot.itemId) ||
               !Number.isInteger(entry.level) || entry.level < 1 || entry.level > enchantment.maxLevel) {
             throw new Error("Un incantesimo salvato nel loadout non è più valido.");
           }
-          return { id: entry.id, level: entry.level };
+          return { id, level: entry.level };
         });
         const books = slot.books.map((book) => {
-          if (!book || typeof book.key !== "string" || !Array.isArray(book.enchantments) ||
-              (book.customBookId && !customBooks.some((customBook) => customBook.id === book.customBookId))) {
+          if (!book || typeof book.key !== "string" || !Array.isArray(book.enchantments)) {
             throw new Error("Un libro salvato nel loadout non è più valido.");
           }
           const enchantments = book.enchantments.map((entry) => {
-            const enchantment = data.enchantments.find((candidate) => candidate.id === entry.id);
+            const id = canonicalEnchantmentId(entry.id);
+            const enchantment = enchantmentsById.get(id);
             if (!enchantment || !enchantment.applicableTo.includes(slot.itemId) ||
                 !Number.isInteger(entry.level) || entry.level < 1 || entry.level > enchantment.maxLevel) {
               throw new Error("Un incantesimo salvato in un libro non è più valido.");
             }
-            return { id: entry.id, level: entry.level };
+            return { id, level: entry.level };
           });
           return {
             key: book.key,
             works: String(book.works ?? "0"),
-            enchantments,
-            ...(book.customBookId ? { customBookId: book.customBookId } : {})
+            enchantments
           };
         });
         const allEntries = [...targetEnchantments, ...books.flatMap((book) => book.enchantments)];
-        if (allEntries.length > 12 || new Set(allEntries.map((entry) => entry.id)).size !== allEntries.length) {
+        if (allEntries.length > data.itemLimits.maxEnchantmentsPerItem ||
+            new Set(allEntries.map((entry) => entry.id)).size !== allEntries.length ||
+            !withinSlotLimits(allEntries)) {
           throw new Error("Il loadout salvato contiene incantesimi duplicati o supera il limite consentito.");
+        }
+        for (let index = 0; index < allEntries.length; index++) {
+          for (let otherIndex = index + 1; otherIndex < allEntries.length; otherIndex++) {
+            const first = enchantmentsById.get(allEntries[index].id);
+            const second = enchantmentsById.get(allEntries[otherIndex].id);
+            if (findLoadoutConflict(first, second)) {
+              throw new Error("Il loadout salvato contiene incantesimi incompatibili.");
+            }
+          }
         }
         return {
           key: slot.key,
@@ -350,8 +277,7 @@ function render(data) {
           books,
           enchantments: books.flatMap((book) => book.enchantments.map((entry) => ({
             ...entry,
-            bookKey: book.key,
-            ...(book.customBookId ? { customBookId: book.customBookId } : {})
+            bookKey: book.key
           })))
         };
       });
@@ -372,13 +298,9 @@ function render(data) {
       `<option value="${escapeHTML(item.id)}">${escapeHTML(item.name)}</option>`
     ).join("")}</optgroup>`
   ).join("");
-  $("#custom-book-item").innerHTML = [...groups].map(([groupName, items]) =>
-    `<optgroup label="${escapeHTML(groupName)}">${items.map((item) =>
-      `<option value="${escapeHTML(item.id)}">${escapeHTML(item.name)}</option>`
-    ).join("")}</optgroup>`
-  ).join("");
-
   function findLoadoutConflict(candidate, current) {
+    if ((candidate.conflicts || []).includes(current.id) ||
+        (current.conflicts || []).includes(candidate.id)) return true;
     const candidateName = canonicalEnchantmentName(candidate.name);
     const currentName = canonicalEnchantmentName(current.name);
     const candidateConflicts = (candidate.conflicts || []).map(canonicalEnchantmentName);
@@ -432,7 +354,7 @@ function render(data) {
           <div class="loadout-controls">
             <select data-enchantment aria-label="Scegli un incantesimo per ${escapeHTML(item.name)}">
               <option value="">Scegli un incantesimo…</option>
-              ${available.map((enchantment) => `<option value="${escapeHTML(enchantment.id)}"${enchantment.customBook ? ' class="custom-book-option"' : ""}>${escapeHTML(enchantment.name)}${enchantment.category === "custom" ? " · Custom" : ""}</option>`).join("")}
+              ${available.map((enchantment) => `<option value="${escapeHTML(enchantment.id)}">${escapeHTML(enchantment.name)}${enchantment.category === "custom" ? " · Custom" : ""}</option>`).join("")}
             </select>
             <select data-level aria-label="Livello dell’incantesimo" disabled><option value="">Livello</option></select>
             <select data-book-group aria-label="Libro a cui aggiungere l’incantesimo">
@@ -547,8 +469,13 @@ function render(data) {
         $("#loadout-status").textContent = `${enchantment.name} è incompatibile con ${conflict.name} su questo oggetto.`;
         return;
       }
-      if (slot.enchantments.length + slot.targetEnchantments.length >= 12) {
-        $("#loadout-status").textContent = "Hai raggiunto il limite di 12 incantesimi per oggetto.";
+      const currentEntries = [...slot.targetEnchantments, ...slot.enchantments];
+      if (currentEntries.length >= data.itemLimits.maxEnchantmentsPerItem) {
+        $("#loadout-status").textContent = `Hai raggiunto il limite di ${data.itemLimits.maxEnchantmentsPerItem} incantesimi per oggetto.`;
+        return;
+      }
+      if (!withinSlotLimits([...currentEntries, { id: enchantment.id }])) {
+        $("#loadout-status").textContent = "Puoi applicare al massimo una Magia e una Firma per oggetto.";
         return;
       }
       slot.targetEnchantments.push({ id: enchantment.id, level });
@@ -598,8 +525,13 @@ function render(data) {
       $("#loadout-status").textContent = "Scegli un livello valido per l’incantesimo.";
       return;
     }
-    if (slot.enchantments.length + slot.targetEnchantments.length >= 12) {
-      $("#loadout-status").textContent = "Hai raggiunto il limite di 12 incantesimi per oggetto.";
+    const currentEntries = [...slot.targetEnchantments, ...slot.enchantments];
+    if (currentEntries.length >= data.itemLimits.maxEnchantmentsPerItem) {
+      $("#loadout-status").textContent = `Hai raggiunto il limite di ${data.itemLimits.maxEnchantmentsPerItem} incantesimi per oggetto.`;
+      return;
+    }
+    if (!withinSlotLimits([...currentEntries, { id: enchantment.id }])) {
+      $("#loadout-status").textContent = "Puoi applicare al massimo una Magia e una Firma per oggetto.";
       return;
     }
     const groupKey = slotElement.querySelector("[data-book-group]").value;
@@ -639,47 +571,6 @@ function render(data) {
     renderLoadout();
   });
 
-  $("#custom-book-add").addEventListener("click", () => {
-    const nameField = $("#custom-book-name");
-    const itemField = $("#custom-book-item");
-    const emojiField = $("#custom-book-emoji");
-    const costField = $("#custom-book-cost");
-    try {
-      createCustomBookEntry(nameField.value, itemField.value, emojiField.value, costField.value);
-      nameField.value = "";
-      emojiField.value = "📘";
-      costField.value = "5";
-      $("#loadout-status").textContent = "Libro custom salvato. È ora disponibile nel loadout.";
-    } catch (error) {
-      $("#loadout-status").textContent = error.message;
-    }
-  });
-
-  $("#custom-book-list").addEventListener("click", (event) => {
-    const addButton = event.target.closest("[data-add-custom-book]");
-    if (addButton) {
-      addCustomBookToLoadout(addButton.dataset.addCustomBook);
-      return;
-    }
-    const removeButton = event.target.closest("[data-remove-custom-book]");
-    if (!removeButton) return;
-    const customBookId = removeButton.dataset.removeCustomBook;
-    const index = customBooks.findIndex((book) => book.id === customBookId);
-    if (index !== -1) {
-      customBooks.splice(index, 1);
-      data.enchantments = data.enchantments.filter((entry) => entry.id !== customBookId);
-      loadout.forEach((slot) => {
-        slot.books = slot.books.filter((book) => book.customBookId !== customBookId);
-        slot.enchantments = slot.enchantments.filter((entry) => entry.id !== customBookId);
-      });
-      saveCustomBooks();
-      saveLoadout();
-      renderCustomBooks();
-      updateList();
-      renderLoadout();
-    }
-  });
-
   $("#groups").addEventListener("click", (event) => {
     const button = event.target.closest(".item");
     if (!button) return;
@@ -705,9 +596,7 @@ function render(data) {
     updateList();
   });
 
-  loadCustomBooks();
   loadLoadout();
-  renderCustomBooks();
   updateList();
   renderLoadout();
 }
