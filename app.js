@@ -44,8 +44,8 @@ const escapeHTML = (value) => String(value).replace(/[&<>"']/g, (char) => ({
 })[char]);
 
 function validateData(data) {
-  if (!data || data.schemaVersion !== 1 || !Array.isArray(data.items) || !Array.isArray(data.enchantments)) {
-    throw new Error("Il JSON non rispetta la struttura richiesta (schemaVersion 1, items, enchantments).");
+  if (!data || data.schemaVersion !== 2 || !Array.isArray(data.items) || !Array.isArray(data.enchantments)) {
+    throw new Error("Il JSON non rispetta la struttura richiesta (schemaVersion 2, items, enchantments).");
   }
   const itemIds = new Set(data.items.map((item) => item.id));
   if (itemIds.size !== data.items.length || data.items.some((item) => !item.id || !item.name || !item.group)) {
@@ -66,7 +66,7 @@ function validateData(data) {
     if (enchantment.applicableTo.some((itemId) => !itemIds.has(itemId))) {
       throw new Error(`"${enchantment.name}" fa riferimento a un ID oggetto inesistente.`);
     }
-    if (!Array.isArray(enchantment.conflicts) || !Array.isArray(enchantment.requirements) ||
+    if (!Array.isArray(enchantment.conflicts) || !Array.isArray(enchantment.tags) ||
         typeof enchantment.unique !== "boolean" ||
         !(enchantment.maxPerItem === null || enchantment.maxPerItem === 1) ||
         !(enchantment.slot === null || ["magia", "firma"].includes(enchantment.slot)) ||
@@ -160,7 +160,7 @@ function render(data) {
     const results = data.enchantments.filter((enchantment) =>
       (!selectedItemId || enchantment.applicableTo.includes(selectedItemId)) &&
       (categoryFilter === "all" || enchantment.category === categoryFilter) &&
-      (!query || normalize(`${enchantment.name} ${enchantment.description} ${enchantment.rarity || ""} ${(enchantment.conflicts || []).map((id) => enchantmentsById.get(id)?.name || id).join(" ")} ${(enchantment.requirements || []).join(" ")}`).includes(query))
+      (!query || normalize(`${enchantment.name} ${enchantment.description} ${enchantment.rarity || ""} ${(enchantment.conflicts || []).map((id) => enchantmentsById.get(id)?.name || id).join(" ")} ${(enchantment.tags || []).join(" ")}`).includes(query))
     );
     const selectedItem = selectedItemId ? itemsById.get(selectedItemId) : null;
     $("#h-ench").innerHTML = selectedItem
@@ -179,7 +179,7 @@ function render(data) {
         </div>
         ${enchantment.category === "custom" ? `<div class="custom-meta">
         <span><strong>Tipo:</strong> ${escapeHTML(enchantment.slot === "firma" ? "Firma" : enchantment.slot === "magia" ? "Magia" : "Nessuno")}</span>
-          <span><strong>Requisiti:</strong> ${enchantment.requirements.length ? escapeHTML(enchantment.requirements.join(", ")) : "Nessun requisito"}</span>
+          ${enchantment.tags.length ? `<span><strong>Tag:</strong> ${escapeHTML(enchantment.tags.join(", "))}</span>` : ""}
         <span><strong>Conflitti:</strong> ${enchantment.conflicts.length ? escapeHTML(enchantment.conflicts.map((id) => enchantmentsById.get(id).name).join(", ")) : "Nessun conflitto"}</span>
           ${enchantment.unique ? `<span class="unique">Unico · max ${enchantment.maxPerItem} per oggetto</span>` : ""}
         </div>` : ""}
@@ -195,9 +195,14 @@ function render(data) {
   }));
   let nextSlotId = loadout.length;
   const LOADOUT_STORAGE_KEY = "litness-loadout";
-  const canonicalEnchantmentId = (id) => enchantmentsById.has(id)
-    ? id
-    : String(id).replace(/_/g, "-");
+  const canonicalEnchantmentId = (id) => {
+    const value = String(id);
+    if (enchantmentsById.has(value)) return value;
+    const underscoreId = value.replace(/-/g, "_");
+    if (enchantmentsById.has(underscoreId)) return underscoreId;
+    const kebabId = value.replace(/_/g, "-");
+    return enchantmentsById.has(kebabId) ? kebabId : value;
+  };
   const withinSlotLimits = (entries) => {
     const magicCount = entries.filter((entry) => enchantmentsById.get(entry.id)?.slot === "magia").length;
     const signatureCount = entries.filter((entry) => enchantmentsById.get(entry.id)?.slot === "firma").length;

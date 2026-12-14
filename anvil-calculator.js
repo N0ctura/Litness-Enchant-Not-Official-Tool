@@ -80,27 +80,24 @@
 
     function canonicalConflictId(name) {
       const normalized = normalize(name);
-      return ALIASES[normalized] || nameToId.get(normalized) || normalized.replace(/\s+/g, "_");
-    }
-    const magicCount = allEntries.filter((entry) => enchantmentsById.get(entry.id).slot === "magia").length;
-    const signatureCount = allEntries.filter((entry) => enchantmentsById.get(entry.id).slot === "firma").length;
-    if (magicCount > (data.itemLimits?.maxMagicPerItem ?? 1) ||
-        signatureCount > (data.itemLimits?.maxSignaturePerItem ?? 1)) {
-      reportStatus("Il calcolo supera il limite di una Magia e una Firma per oggetto.", true);
-      return;
+      return (ALIASES[normalized] || nameToId.get(normalized) || normalized.replace(/\s+/g, "_"))
+        .replace(/-/g, "_");
     }
 
     function conflicts(first, second) {
       const firstEntry = enchantmentsById.get(first.id);
       const secondEntry = enchantmentsById.get(second.id);
+      const firstId = canonicalConflictId(first.id);
+      const secondId = canonicalConflictId(second.id);
       const firstConflicts = (firstEntry.conflicts || []).map(canonicalConflictId);
       const secondConflicts = (secondEntry.conflicts || []).map(canonicalConflictId);
-      if ((firstEntry.conflicts || []).includes(second.id) ||
-          (secondEntry.conflicts || []).includes(first.id) ||
-          firstConflicts.includes(second.id) || secondConflicts.includes(first.id) ||
+      if (firstConflicts.includes(secondId) || secondConflicts.includes(firstId) ||
           firstConflicts.includes("tutti_gli_altri_incantesimi") ||
           secondConflicts.includes("tutti_gli_altri_incantesimi")) return true;
-      return VANILLA_CONFLICTS.some((group) => group.includes(first.id) && group.includes(second.id));
+      return VANILLA_CONFLICTS.some((group) => {
+        const normalizedGroup = group.map(canonicalConflictId);
+        return normalizedGroup.includes(firstId) && normalizedGroup.includes(secondId);
+      });
     }
 
     function allEnchantments() {
@@ -185,7 +182,8 @@
 
     function enchantmentCost(enchantment, level) {
       if (enchantment.category === "vanilla") {
-        const multiplier = VANILLA_BOOK_MULTIPLIERS[enchantment.id];
+        const multiplier = VANILLA_BOOK_MULTIPLIERS[enchantment.id] ??
+          VANILLA_BOOK_MULTIPLIERS[enchantment.id.replace(/_/g, "-")];
         if (multiplier === undefined) return null;
         return multiplier * level;
       }
@@ -535,6 +533,13 @@
       }
       if (new Set(allEntries.map((entry) => entry.id)).size !== allEntries.length) {
         reportStatus("Lo stesso incantesimo non può essere aggiunto più di una volta nel calcolo.", true);
+        return;
+      }
+      const magicCount = allEntries.filter((entry) => enchantmentsById.get(entry.id).slot === "magia").length;
+      const signatureCount = allEntries.filter((entry) => enchantmentsById.get(entry.id).slot === "firma").length;
+      if (magicCount > (data.itemLimits?.maxMagicPerItem ?? 1) ||
+          signatureCount > (data.itemLimits?.maxSignaturePerItem ?? 1)) {
+        reportStatus("Il calcolo supera il limite di una Magia e una Firma per oggetto.", true);
         return;
       }
       if (calculation.books.some((book) => !book.enchantments.length)) {
